@@ -1,0 +1,190 @@
+{% extends "base.html" %}
+
+{% block content %}
+<h1>WAN 2.2 Text & Image to Video</h1>
+
+<!-- 1. Civitai Config -->
+<div class="card">
+    <h2>1. Civitai Konfigurasi (LoRA)</h2>
+    <p style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 1rem;">
+        Input link model LoRA dari Civitai. API Key opsional (untuk model yang memerlukan auth).
+    </p>
+    <label>Model Link (Civitai)</label>
+    <input type="url" id="model_link" placeholder="https://civitai.com/models/12345/model-name" value="{{ default_model_link }}">
+    <label>API Key (opsional)</label>
+    <input type="password" id="api_key" placeholder="Civitai API Key" value="{{ default_api_key }}">
+    <button type="button" id="btn_load_model" style="margin-top: 0.5rem;">Load Model</button>
+</div>
+
+<!-- 2. Generation Parameters -->
+<div class="card">
+    <h2>2. Parameter Generation</h2>
+    <label>Prompt</label>
+    <select id="prompt_preset">
+        <option value="">-- Pilih preset atau ketik manual --</option>
+        {% for p in prompt_presets %}
+        <option value="{{ p.prompt }}">{{ p.label }}</option>
+        {% endfor %}
+    </select>
+    <textarea id="prompt" rows="3" placeholder="Masukkan prompt...">{{ prompt_presets[0].prompt if prompt_presets else '' }}</textarea>
+
+    <label>Negative Prompt</label>
+    <textarea id="negative_prompt" rows="2" placeholder="Negative prompt...">{{ default_negative_prompt }}</textarea>
+
+    <label>Upload Image (opsional - untuk Image-to-Video)</label>
+    <input type="file" id="image_file" accept=".jpg,.jpeg,.png,.webp">
+
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 1rem;">
+        <div>
+            <label>Width</label>
+            <input type="number" id="width" value="1280" min="256" max="1920" step="64">
+        </div>
+        <div>
+            <label>Height</label>
+            <input type="number" id="height" value="704" min="256" max="1080" step="64">
+        </div>
+        <div>
+            <label>Num Frames</label>
+            <input type="number" id="num_frames" value="121" min="25" max="241">
+        </div>
+        <div>
+            <label>Inference Steps</label>
+            <input type="number" id="num_inference_steps" value="50" min="1" max="100">
+        </div>
+        <div>
+            <label>Guidance Scale</label>
+            <input type="number" id="guidance_scale" value="5.0" min="1" max="20" step="0.1">
+        </div>
+    </div>
+
+    <button type="button" id="btn_generate" style="margin-top: 1rem;">Generate Video</button>
+</div>
+
+<!-- 3. Logs & Progress -->
+<div class="card">
+    <h2>3. Log & Progress</h2>
+    <div id="progress_text" style="margin-bottom: 0.5rem; font-size: 0.9rem; color: var(--text-muted);"></div>
+    <div class="progress-bar">
+        <div class="progress-bar-fill" id="progress_fill" style="width: 0%;"></div>
+    </div>
+    <div class="log-box" id="log_box"></div>
+</div>
+
+<!-- 4. Result & Download -->
+<div class="card" id="result_card" style="display: none;">
+    <h2>4. Hasil</h2>
+    <div id="result_content"></div>
+    <div style="margin-top: 1rem;">
+        <button type="button" id="btn_download_video" class="btn-secondary">Download Video</button>
+        <button type="button" id="btn_download_meta" class="btn-secondary">Download Metadata JSON</button>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function() {
+    const modelLink = document.getElementById('model_link');
+    const apiKey = document.getElementById('api_key');
+    const btnLoad = document.getElementById('btn_load_model');
+    const promptPreset = document.getElementById('prompt_preset');
+    const promptInput = document.getElementById('prompt');
+    const negativePrompt = document.getElementById('negative_prompt');
+    const imageFile = document.getElementById('image_file');
+    const btnGenerate = document.getElementById('btn_generate');
+    const progressText = document.getElementById('progress_text');
+    const progressFill = document.getElementById('progress_fill');
+    const logBox = document.getElementById('log_box');
+    const resultCard = document.getElementById('result_card');
+    const resultContent = document.getElementById('result_content');
+    const btnDownloadVideo = document.getElementById('btn_download_video');
+    const btnDownloadMeta = document.getElementById('btn_download_meta');
+
+    promptPreset.addEventListener('change', function() {
+        if (this.value) promptInput.value = this.value;
+    });
+
+    let pollInterval = null;
+    function startPolling() {
+        if (pollInterval) clearInterval(pollInterval);
+        pollInterval = setInterval(async () => {
+            const r = await fetch('/api/status');
+            const d = await r.json();
+            progressFill.style.width = d.progress + '%';
+            progressText.textContent = d.progress_text || '';
+            logBox.innerHTML = (d.logs || []).map(l => '<div class="log-line">' + escapeHtml(l) + '</div>').join('');
+            logBox.scrollTop = logBox.scrollHeight;
+
+            if (d.status === 'done') {
+                clearInterval(pollInterval);
+                pollInterval = null;
+                btnLoad.disabled = false;
+                btnGenerate.disabled = false;
+                if (d.result) {
+                    resultCard.style.display = 'block';
+                    if (d.result.video_filename) {
+                        resultContent.innerHTML = '<p>Video: ' + escapeHtml(d.result.video_filename) + '</p>';
+                        btnDownloadVideo.style.display = 'inline-block';
+                        btnDownloadMeta.style.display = 'inline-block';
+                        btnDownloadVideo.onclick = () => window.location = '/api/download/' + d.result.video_filename;
+                        btnDownloadMeta.onclick = () => window.location = '/api/download/' + d.result.meta_filename;
+                    } else if (d.result.lora_path) {
+                        resultContent.innerHTML = '<p class="success">LoRA loaded: ' + escapeHtml(d.result.lora_path) + '</p>';
+                        btnDownloadVideo.style.display = 'none';
+                        btnDownloadMeta.style.display = 'none';
+                    }
+                }
+            } else if (d.status === 'error') {
+                clearInterval(pollInterval);
+                pollInterval = null;
+                btnLoad.disabled = false;
+                btnGenerate.disabled = false;
+                resultContent.innerHTML = '<p class="error">' + escapeHtml(d.error || 'Error') + '</p>';
+                resultCard.style.display = 'block';
+            }
+        }, 800);
+    }
+
+    function escapeHtml(s) {
+        const d = document.createElement('div');
+        d.textContent = s;
+        return d.innerHTML;
+    }
+
+    btnLoad.addEventListener('click', async () => {
+        btnLoad.disabled = true;
+        logBox.innerHTML = '';
+        progressFill.style.width = '0%';
+        resultCard.style.display = 'none';
+        await fetch('/api/load-model', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model_link: modelLink.value, api_key: apiKey.value })
+        });
+        startPolling();
+    });
+
+    btnGenerate.addEventListener('click', async () => {
+        btnGenerate.disabled = true;
+        logBox.innerHTML = '';
+        progressFill.style.width = '0%';
+        resultCard.style.display = 'none';
+
+        const fd = new FormData();
+        fd.append('prompt', promptInput.value);
+        fd.append('negative_prompt', negativePrompt.value);
+        fd.append('model_link', modelLink.value);
+        fd.append('api_key', apiKey.value);
+        fd.append('width', document.getElementById('width').value);
+        fd.append('height', document.getElementById('height').value);
+        fd.append('num_frames', document.getElementById('num_frames').value);
+        fd.append('num_inference_steps', document.getElementById('num_inference_steps').value);
+        fd.append('guidance_scale', document.getElementById('guidance_scale').value);
+        if (imageFile.files.length) fd.append('image', imageFile.files[0]);
+
+        await fetch('/api/generate', { method: 'POST', body: fd });
+        startPolling();
+    });
+})();
+</script>
+{% endblock %}
